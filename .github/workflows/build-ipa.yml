@@ -1,4 +1,3 @@
-
 name: Build Jev Jarvis IPA
 
 on:
@@ -17,25 +16,58 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install build tools
+        run: |
+          brew install xcodegen ldid
 
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Build iOS app
         run: |
-          xcodebuild \
-            -project JevJarvis.xcodeproj \
-            -scheme JevJarvis \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+          xcodebuild \\
+            -project JevJarvis.xcodeproj \\
+            -scheme JevJarvis \\
+            -configuration Release \\
+            -sdk iphoneos \\
+            -destination 'generic/platform=iOS' \\
+            -derivedDataPath build \\
+            CODE_SIGNING_ALLOWED=NO \\
+            CODE_SIGNING_REQUIRED=NO \\
+            CODE_SIGN_IDENTITY="" \\
             build
+
+      # TrollStore preserves entitlements embedded in each Mach-O signature.
+      # A CODE_SIGNING_ALLOWED=NO build alone does not embed these entitlements,
+      # so fake-sign each app/extension executable before packaging the IPA.
+      - name: Embed App Group entitlements for TrollStore
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/JevJarvis.app"
+
+          sign_bundle() {
+            local bundle="$1"
+            local entitlements="$2"
+            local executable
+            executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+            local binary="$bundle/$executable"
+
+            test -f "$binary"
+            echo "Embedding App Group entitlement: $bundle"
+            ldid -S"$entitlements" "$binary"
+
+            # Fail the build rather than publishing an IPA missing the shared group.
+            ldid -e "$binary" | grep -q 'group.com.jevchat.jarvis'
+          }
+
+          test -d "$APP/PlugIns/JevKeyboard.appex"
+          test -d "$APP/PlugIns/JevLive.appex"
+
+          # Sign nested extensions first, then the containing app.
+          sign_bundle "$APP/PlugIns/JevKeyboard.appex" "Keyboard/JevKeyboard.entitlements"
+          sign_bundle "$APP/PlugIns/JevLive.appex" "Broadcast/JevLive.entitlements"
+          sign_bundle "$APP" "App/JevJarvis.entitlements"
 
       - name: Package IPA
         run: |
